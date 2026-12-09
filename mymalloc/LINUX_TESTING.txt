@@ -1,0 +1,113 @@
+LINUX ALLOCATOR TEST: CLEAN BUILD, LD_PRELOAD, AND STRESS TEST
+
+Purpose
+-------
+Use these steps in the Linux dev container to rebuild libmymalloc.so, check
+that an ordinary Linux program runs with it preloaded, and stress allocations
+for overlap or data corruption.
+
+This is evidence for the workloads below. No finite test proves that every
+possible allocation sequence is safe.
+
+1. Start from the repository root
+---------------------------------
+Run these commands in the Linux dev container, not Windows PowerShell. The
+repository root is the directory containing the mymalloc directory.
+
+    cd /workspaces/lab6
+    pwd
+
+If your workspace is mounted at a different path, cd to that repository root
+instead. The commands below assume you are at the root.
+
+2. Rebuild the allocator in Linux
+---------------------------------
+Force the Makefile to rebuild the shared library from the current C source:
+
+    make -C mymalloc -B
+
+The build should finish without compiler or linker errors. Building in the
+Linux container matters: a library built for a different operating system or
+architecture cannot be preloaded here.
+
+3. Check LD_PRELOAD with an ordinary Linux program
+--------------------------------------------------
+Run:
+
+    timeout 5s env LD_PRELOAD="$PWD/mymalloc/libmymalloc.so" /usr/bin/ls -d .
+
+Expected output:
+
+    .
+
+It should finish within five seconds and print no loader error. This checks
+that the Linux dynamic loader accepts the library and that an unmodified
+program runs with it.
+
+4. Run the full-byte allocation/free stress test with performance outputs
+-----------------------------------------------
+Run the command from the repository root:
+
+timeout 30s env PYTHONMALLOC=malloc MALLOC_STATS=1 LD_PRELOAD="$PWD/mymalloc/libmymalloc.so" /usr/bin/python3 -S mymalloc/tests/allocator_stress.py
+
+
+Expected output:
+
+    CALLOC/REALLOC TESTS PASSED
+    FULL-BLOCK STRESS PASSED
+    ****INTERNAL FRAGMENTATION = x
+    ****EXTERNAL FRAGMENTATION = x
+    ****MEMORY UTILIZATION = x
+    mymalloc: ...
+
+5. Run the full-byte allocation/free stress test with performance outputs using benchmark
+-----------------------------------------------
+Run the command from the repository root:
+timeout 30s env PYTHONMALLOC=malloc MALLOC_STATS=1 LD_PRELOAD="$PWD/mymalloc/libbenchmarkmalloc.so" python3 -S mymalloc/tests/allocator_stress.py
+
+Expected output:
+
+    CALLOC/REALLOC TESTS PASSED
+    FULL-BLOCK STRESS PASSED
+    ****INTERNAL FRAGMENTATION = x
+    ****EXTERNAL FRAGMENTATION = x
+    ****MEMORY UTILIZATION = x
+    simple benchmark: ...
+
+The direct API checks verify that calloc zeroes memory and rejects a
+multiplication overflow, and that realloc preserves data when growing and
+shrinking, supports realloc(NULL, size), and frees on realloc(ptr, 0).
+
+A program exit with environment MALLOC_STATS = 1 set prints the performance outputs
+of fragmentation and memory efficiency. Running both the benchmark (simple explicit
+free list allocator) and our implementation with MALLOC_STATS shows the performance 
+difference. Performance should be worse on the benchmark (ie. internal fragmentation
+and external fragmentation are relatively higher, memory utilization is lower).
+
+The script then runs 20 rounds of allocation/free stress. Each round keeps 200
+allocations of varied sizes live at once, fills each with a distinct byte value,
+checks every byte, frees alternating blocks, allocates replacements, and checks
+the survivors and replacements again. If live allocations overlap, the
+distinct patterns cause a byte check to fail.
+
+6. Interpret failures
+---------------------
+- Both "CALLOC/REALLOC TESTS PASSED" and "FULL-BLOCK STRESS PASSED" with no
+  traceback mean all checks in this run passed.
+- An AssertionError means a length or byte-content check failed.
+- If the command takes 30 seconds and is stopped, it timed out; that is a
+  failure to investigate.
+- A segmentation fault, abort, or loader error is also a failed run.
+- "cannot open shared object file" usually means the LD_PRELOAD path is wrong.
+  At the repository root, use the path shown above. From inside mymalloc,
+  the corresponding path is "$PWD/libmymalloc.so".
+- "invalid ELF header" means the library file is not a usable Linux shared
+  library. Rebuild it in the Linux container with the make command above.
+
+What this test establishes
+--------------------------
+Passing supports that the allocator handled these real-program and Python
+allocation workloads without the tested data being corrupted. It does not
+prove all possible allocation patterns, directly test simultaneous C threads,
+test every calloc/realloc error case, or perform the project's fragmentation
+comparison. Those need their own tests.
